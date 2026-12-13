@@ -1,15 +1,15 @@
 {
   "id": "io.github.dzienisz.trafficmon",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "web",
   "title": "Traffic Monitor",
-  "appDescription": "Per-host network traffic counters from trafficmon.py",
+  "appDescription": "What your TV talks to: bytes sent and received per remote host",
   "iconUri": "https://raw.githubusercontent.com/dzienisz/trafficmon-webos/main/app/icon.png",
   "sourceUrl": "https://github.com/dzienisz/trafficmon-webos",
   "rootRequired": "required",
-  "ipkUrl": "io.github.dzienisz.trafficmon_0.3.0_all.ipk",
+  "ipkUrl": "io.github.dzienisz.trafficmon_0.4.0_all.ipk",
   "ipkHash": {
-    "sha256": "e5e04d10f29309954d118d8f8534121623df73a8a2661bc1f26eea05b7c1a172"
+    "sha256": "eaf30b9494c2506d774e324585b675b94974942e392bd7e56c69a240ee92975d"
   },
-  "ipkSize": 3906
+  "ipkSize": 21756
 }
