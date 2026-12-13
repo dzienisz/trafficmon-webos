@@ -46,7 +46,7 @@ Hook script:
 #!/bin/sh
 [ -x /var/lib/trafficmon/trafficmon.py ] || exit 0
 pgrep -f "^/usr/bin/python /var/lib/trafficmon/trafficmon.py" >/dev/null 2>&1 && exit 0
-( nohup /usr/bin/python /var/lib/trafficmon/trafficmon.py -i wlan0 --http 8899 \
+( sleep 120; nohup /usr/bin/python /var/lib/trafficmon/trafficmon.py -i wlan0 --http 8899 \
     >/var/lib/trafficmon/trafficmon.log 2>&1 & ) || true
 exit 0
 ```

@@ -176,6 +176,21 @@ def flush(acct, logpath, started):
         f.write(json.dumps(rec) + '\n')
 
 
+def stats_files(datadir, cutoff):
+    """Sorted stats-*.jsonl paths that may hold records at/after `cutoff`.
+
+    Daily files are named stats-YYYY-MM-DD.jsonl; whole days before the
+    cutoff's local date can be skipped without parsing them.
+    """
+    cutoff_day = time.strftime('%Y-%m-%d', time.localtime(cutoff))
+    for name in sorted(os.listdir(datadir)):
+        if not name.startswith('stats-') or not name.endswith('.jsonl'):
+            continue
+        if name[6:16] < cutoff_day:
+            continue
+        yield os.path.join(datadir, name)
+
+
 def aggregate(datadir, hours):
     """Sum JSONL deltas over the last `hours` hours.
 
@@ -184,10 +199,8 @@ def aggregate(datadir, hours):
     cutoff = time.time() - hours * 3600
     agg = {}
     series = {}
-    for name in sorted(os.listdir(datadir)):
-        if not name.startswith('stats-') or not name.endswith('.jsonl'):
-            continue
-        with open(os.path.join(datadir, name)) as f:
+    for path in stats_files(datadir, cutoff):
+        with open(path) as f:
             for line in f:
                 try:
                     rec = json.loads(line)
@@ -287,10 +300,8 @@ def api_response(path, datadir):
         cutoff = time.time() - hours * 3600
         series = {}
         tot = [0, 0]
-        for name in sorted(os.listdir(datadir)):
-            if not name.startswith('stats-') or not name.endswith('.jsonl'):
-                continue
-            with open(os.path.join(datadir, name)) as f:
+        for path in stats_files(datadir, cutoff):
+            with open(path) as f:
                 for line in f:
                     try:
                         rec = json.loads(line)
@@ -367,6 +378,10 @@ def serve_http(port, datadir):
 
 
 def main():
+    try:
+        os.nice(10)
+    except OSError:
+        pass
     iface = 'wlan0'
     datadir = '/var/lib/trafficmon'
     flush_s = 60
@@ -406,6 +421,7 @@ def main():
     signal.signal(signal.SIGINT, _stop)
 
     acct = {}
+    names_dirty = False
     day = time.strftime('%Y-%m-%d')
     logpath = os.path.join(datadir, 'stats-%s.jsonl' % day)
     last_flush = started = time.time()
@@ -431,7 +447,10 @@ def main():
                 else:
                     v[1] += n
                 if p['proto'] == 17 and 53 in (p['sport'], p['dport']):
-                    NAMES.update(sniff_dns(frame[p['l4'] + 8:]))
+                    fresh = sniff_dns(frame[p['l4'] + 8:])
+                    if any(NAMES.get(k) != v for k, v in fresh.items()):
+                        NAMES.update(fresh)
+                        names_dirty = True
         now = time.time()
         today = time.strftime('%Y-%m-%d')
         if today != day:
@@ -442,8 +461,12 @@ def main():
         if now - last_flush >= flush_s:
             try:
                 flush(acct, logpath, started)
-                with open(os.path.join(datadir, 'names.json'), 'w') as nf:
-                    json.dump(NAMES, nf)
+                if names_dirty:
+                    names_path = os.path.join(datadir, 'names.json')
+                    with open(names_path + '.tmp', 'w') as nf:
+                        json.dump(NAMES, nf)
+                    os.rename(names_path + '.tmp', names_path)
+                    names_dirty = False
             except Exception:
                 pass
             acct = {}
