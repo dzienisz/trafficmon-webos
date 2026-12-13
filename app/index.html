@@ -1,178 +1,659 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Traffic Monitor</title>
+<!-- Written for the web engine of webOS 5 (Chromium 68): plain ES5, no flex gap. -->
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
   body {
-    background: #000; color: #e8e8e8;
-    font-family: 'LG Display', 'Helvetica Neue', sans-serif;
-    padding: 40px 48px;
+    background: #000; color: #e6e6e6; overflow: hidden;
+    font-family: 'LG Smart UI', 'LG Display', 'Helvetica Neue', Arial, sans-serif;
+    font-size: 22px;
   }
-  h1 { font-size: 34px; font-weight: 300; margin-bottom: 6px; }
-  #status { color: #888; font-size: 15px; margin-bottom: 28px; }
-  #status.err { color: #ff7b72; }
-  .totals { display: flex; gap: 24px; margin-bottom: 30px; }
-  .card {
-    background: #161616; border: 1px solid #2a2a2a; border-radius: 12px;
-    padding: 18px 28px; min-width: 220px;
+  /* laid out for a 1920x1080 TV screen and scaled to whatever shows it (fit(), below) */
+  #app {
+    position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0;
+    display: flex; flex-direction: column; padding: 36px 56px 22px;
   }
-  .card .label { font-size: 13px; color: #999; text-transform: uppercase; letter-spacing: 1px; }
-  .card .value { font-size: 30px; font-weight: 300; margin-top: 4px; }
+
+  .top { display: flex; align-items: center; flex: none; margin-bottom: 22px; }
+  h1 { font-size: 40px; font-weight: 300; flex: 1; }
+  h1 small { font-size: 18px; color: #666; margin-left: 14px; }
+  .tabs { display: flex; }
+  .tab {
+    padding: 10px 26px; margin-left: 10px; border-radius: 26px; color: #999;
+    border: 2px solid #2a2a2a; cursor: pointer; white-space: nowrap;
+  }
+  .tab.on { background: #1d2b3a; color: #9fd0ff; border-color: #1d2b3a; }
+
+  .cards { display: flex; flex: none; margin: 0 -9px 20px; }
+  .card { flex: 1; margin: 0 9px; background: #121212; border: 1px solid #242424; border-radius: 14px; padding: 14px 22px; }
+  .card .label { font-size: 15px; color: #8a8a8a; text-transform: uppercase; letter-spacing: 1px; }
+  .card .value { font-size: 34px; font-weight: 300; margin-top: 2px; white-space: nowrap; }
   .tx .value { color: #ffa657; }
   .rx .value { color: #79c0ff; }
-  #chart { width: 100%; height: 260px; display: block; background: #0d0d0d;
-           border: 1px solid #2a2a2a; border-radius: 12px; margin-bottom: 30px; }
-  h2 { font-size: 20px; font-weight: 400; color: #aaa; margin-bottom: 12px; }
-  table { width: 100%; border-collapse: collapse; font-size: 16px; }
-  td, th { padding: 9px 12px; text-align: left; }
-  th { color: #777; font-size: 12px; text-transform: uppercase; letter-spacing: 1px;
-       border-bottom: 1px solid #2a2a2a; }
-  tr + tr td { border-top: 1px solid #1c1c1c; }
-  td.num { text-align: right; font-variant-numeric: tabular-nums; }
-  .cls { font-size: 11px; padding: 2px 8px; border-radius: 8px; }
-  .cls.wan { background: #123a1d; color: #7ee787; }
-  .cls.lan { background: #1b2a41; color: #79c0ff; }
-  .cls.multicast { background: #2d2640; color: #d2a8ff; }
-  .cat { font-size: 11px; padding: 2px 8px; border-radius: 8px; margin-left: 6px; }
-  .cat.lg { background: #3d1f1f; color: #ff9b9b; }
-  .cat.media { background: #1b2a41; color: #79c0ff; }
-  .cat.infra { background: #1f3030; color: #7ee7d8; }
-  .cat.google { background: #2d2640; color: #d2a8ff; }
-  .cat.telemetry { background: #402d16; color: #ffb86b; }
-  .cat.other { background: #222; color: #999; }
-  tr.host { cursor: pointer; }
-  tr.host:hover td { background: #141414; }
-  #charttitle { font-size: 14px; color: #888; margin-bottom: 8px; }
-  #charttitle b { color: #ddd; font-weight: 500; }
-  #charttitle a { color: #79c0ff; cursor: pointer; margin-left: 12px; display: none; }
-  .bar { height: 4px; background: #333; border-radius: 2px; margin-top: 4px; }
-  .bar > div { height: 4px; border-radius: 2px;
-               background: linear-gradient(90deg, #ffa657, #79c0ff); }
-  .hname { display: block; font-size: 17px; }
-  .hip { display: block; font-size: 12px; color: #777; margin-top: 1px; }
+
+  .split { flex: none; margin-bottom: 18px; }
+  #bar { display: flex; height: 16px; border-radius: 8px; overflow: hidden; background: #1a1a1a; margin-bottom: 12px; }
+  #bar div { height: 100%; min-width: 2px; }
+  #chips { display: flex; flex-wrap: wrap; }
+  .chip {
+    display: flex; align-items: center; padding: 6px 16px; margin: 0 10px 6px 0; border-radius: 20px;
+    border: 2px solid #2a2a2a; color: #aaa; font-size: 19px; cursor: pointer; white-space: nowrap;
+  }
+  .chip i { width: 12px; height: 12px; border-radius: 6px; margin-right: 9px; }
+  .chip b { font-weight: 400; color: #e6e6e6; margin-left: 9px; }
+  .chip.on { background: #222; color: #fff; border-color: #555; }
+
+  .focus { border-color: #fff !important; box-shadow: 0 0 0 2px #fff; color: #fff; }
+
+  #charttitle { flex: none; font-size: 18px; color: #8a8a8a; margin-bottom: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #charttitle b { color: #e6e6e6; font-weight: 500; }
+  #chart { flex: none; width: 100%; height: 210px; display: block; background: #0b0b0b; border: 1px solid #242424; border-radius: 14px; margin-bottom: 16px; }
+
+  .thead, .row { display: flex; align-items: center; }
+  .thead { flex: none; color: #777; font-size: 14px; text-transform: uppercase; letter-spacing: 1px; padding: 0 16px 8px; border-bottom: 1px solid #2a2a2a; }
+  .c-host { flex: 1; min-width: 0; }
+  .c-kind { width: 170px; flex: none; }
+  .c-num { width: 150px; flex: none; text-align: right; }
+  .c-last { width: 170px; flex: none; text-align: right; color: #8a8a8a; }
+  #rows { flex: 1; overflow: hidden; position: relative; }
+  .row { height: 64px; padding: 0 14px; border: 2px solid transparent; border-radius: 12px; cursor: pointer; }
+  .row.sel { background: #14202c; }
+  .row.focus { background: #1b1b1b; box-shadow: none; }
+  .hname { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hip { display: block; font-size: 15px; color: #777; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meter { height: 3px; background: #262626; border-radius: 2px; margin-top: 4px; width: 60%; }
+  .meter div { height: 3px; border-radius: 2px; }
+  .kind { font-size: 15px; padding: 3px 12px; border-radius: 10px; background: #1c1c1c; white-space: nowrap; }
+  .empty { color: #777; padding: 30px 16px; }
+
+  .foot { flex: none; display: flex; font-size: 16px; color: #666; padding-top: 10px; }
+  .foot #hint { flex: 1; }
+  .foot .err { color: #ff7b72; }
+  .foot kbd { font-family: inherit; color: #aaa; border: 1px solid #333; border-radius: 6px; padding: 0 7px; margin: 0 4px 0 12px; }
+  .foot kbd:first-child { margin-left: 0; }
+
+  #setup { position: absolute; left: 0; top: 0; right: 0; bottom: 0; background: #000; display: none; align-items: center; justify-content: center; text-align: center; }
+  #setup .box { max-width: 1100px; padding: 40px; }
+  #setup h2 { font-size: 44px; font-weight: 300; margin-bottom: 20px; }
+  #setup p { color: #aaa; line-height: 1.45; margin-bottom: 18px; }
+  #setup pre { text-align: left; font-size: 16px; color: #ff9b9b; white-space: pre-wrap; margin-top: 18px; max-height: 220px; overflow: hidden; }
+  #setupbtn { display: inline-block; margin-top: 10px; padding: 14px 44px; border-radius: 32px; border: 2px solid #444; font-size: 26px; cursor: pointer; }
 </style>
 </head>
 <body>
-<h1>Traffic Monitor</h1>
-<div id="status">loading…</div>
+<div id="app">
+  <div class="top">
+    <h1>Traffic Monitor<small id="ver"></small></h1>
+    <div class="tabs" id="tabs"></div>
+  </div>
 
-<div class="totals">
-  <div class="card tx"><div class="label">Sent (24h)</div><div class="value" id="ttx">–</div></div>
-  <div class="card rx"><div class="label">Received (24h)</div><div class="value" id="trx">–</div></div>
-  <div class="card"><div class="label">Hosts (24h)</div><div class="value" id="thosts">–</div></div>
+  <div class="cards">
+    <div class="card tx"><div class="label" id="ltx">Sent</div><div class="value" id="ttx">–</div></div>
+    <div class="card rx"><div class="label" id="lrx">Received</div><div class="value" id="trx">–</div></div>
+    <div class="card tx"><div class="label">Sending now</div><div class="value" id="rtx">–</div></div>
+    <div class="card rx"><div class="label">Receiving now</div><div class="value" id="rrx">–</div></div>
+    <div class="card"><div class="label">Remote hosts</div><div class="value" id="thosts">–</div></div>
+  </div>
+
+  <div class="split">
+    <div id="bar"></div>
+    <div id="chips"></div>
+  </div>
+
+  <div id="charttitle"></div>
+  <canvas id="chart"></canvas>
+
+  <div class="thead">
+    <div class="c-host">Remote host</div><div class="c-kind">Kind</div>
+    <div class="c-num">Sent</div><div class="c-num">Received</div><div class="c-last">Last seen</div>
+  </div>
+  <div id="rows"></div>
+
+  <div class="foot"><div id="hint"></div><div id="status">loading…</div></div>
 </div>
 
-<div id="charttitle">all hosts · last 24h <a id="chartreset">← back to all hosts</a></div>
-<canvas id="chart"></canvas>
-
-<h2>Top talkers</h2>
-<table>
-  <thead><tr><th>Remote host</th><th>Class</th><th style="text-align:right">Sent</th><th style="text-align:right">Received</th></tr></thead>
-  <tbody id="hosts"></tbody>
-</table>
+<div id="setup"><div class="box">
+  <h2 id="setuptitle"></h2>
+  <p id="setuptext"></p>
+  <div id="setupbtn" class="focus"></div>
+  <pre id="setuplog"></pre>
+</div></div>
 
 <script>
-var API = 'http://127.0.0.1:8899';
+var VERSION = '0.4.0';
+
+// Served by the daemon itself (a browser on the LAN): same origin. On the TV the page is a file.
+var ON_TV = location.protocol === 'file:';
+var API = ON_TV ? 'http://127.0.0.1:8899' : '';
+function param(name) {
+  var m = new RegExp('[?&]' + name + '=([^&]+)').exec(location.search);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+if (param('api')) API = param('api');
+
+var RANGES = [
+  { hours: 1, tab: '1 hour', label: 'last hour' },
+  { hours: 24, tab: '24 hours', label: 'last 24 hours' },
+  { hours: 168, tab: '7 days', label: 'last 7 days' },
+  { hours: 720, tab: '30 days', label: 'last 30 days' }
+];
+// internet traffic by what the host is, then the traffic that stays at home
+var GROUPS = [
+  { id: 'ads', name: 'Ads & tracking', color: '#ff6b6b' },
+  { id: 'lg', name: 'LG', color: '#f778ba' },
+  { id: 'media', name: 'Streaming', color: '#4fa3ff' },
+  { id: 'google', name: 'Google', color: '#d2a8ff' },
+  { id: 'infra', name: 'CDN & cloud', color: '#56d4c4' },
+  { id: 'other', name: 'Other internet', color: '#9aa0a6' },
+  { id: 'lan', name: 'Home network', color: '#7ee787' },
+  { id: 'multicast', name: 'Discovery', color: '#5c6370' }
+];
+var GROUP = {};
+GROUPS.forEach(function (g) { GROUP[g.id] = g; });
+
+var state = {
+  range: 1,          // index into RANGES
+  filter: null,      // group id, or null for everything
+  host: null,        // ip of the host the chart shows, or null
+  data: null,        // last /api/summary
+  hostData: null,    // last /api/host for state.host
+  kindData: null,    // last /api/kind for state.filter
+  zone: 2,           // 0 tabs, 1 chips, 2 rows
+  tabIdx: 1, chipIdx: 0, rowIp: null,
+  chips: [],         // filter values in chip order
+  rows: []           // hosts shown, in order
+};
+
+function $(id) { return document.getElementById(id); }
 
 function fmt(n) {
   if (n >= 1e9) return (n / 1e9).toFixed(2) + ' GB';
   if (n >= 1e6) return (n / 1e6).toFixed(1) + ' MB';
-  if (n >= 1e3) return (n / 1e3).toFixed(1) + ' KB';
-  return n + ' B';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + ' kB';
+  return Math.round(n) + ' B';
 }
 
 function esc(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function drawChart(series) {
-  var c = document.getElementById('chart');
+function ago(ts, now) {
+  var s = Math.max(0, now - ts);
+  if (s < 150) return 'just now';
+  if (s < 3600) return Math.round(s / 60) + ' min ago';
+  if (s < 2 * 86400) return Math.round(s / 3600) + ' h ago';
+  return Math.round(s / 86400) + ' days ago';
+}
+
+function groupOf(h) { return h.cls === 'wan' ? (h.cat || 'other') : h.cls; }
+
+function get(path, done) {
+  var x = new XMLHttpRequest();
+  x.open('GET', API + path, true);
+  x.timeout = 20000;
+  x.onload = function () {
+    var d = null;
+    try { d = JSON.parse(x.responseText); } catch (e) {}
+    done(x.status === 200 && d ? null : 'HTTP ' + x.status, d);
+  };
+  x.onerror = function () { done('no answer'); };
+  x.ontimeout = function () { done('timeout'); };
+  x.send();
+}
+
+/* ---------- drawing ---------- */
+
+function drawChart(series, bucket, hours, now) {
+  var c = $('chart');
   var dpr = window.devicePixelRatio || 1;
   var w = c.clientWidth, h = c.clientHeight;
   c.width = w * dpr; c.height = h * dpr;
   var ctx = c.getContext('2d');
   ctx.scale(dpr, dpr);
-  if (!series.length) return;
-  var max = 1, i;
+  var L = 16, R = 16, T = 26, B = 30;
+  var pw = w - L - R, ph = h - T - B;
+  var t1 = now, t0 = now - hours * 3600, i;
+  var max = 0;
+  for (i = 0; i < series.length; i++) max = Math.max(max, series[i].tx + series[i].rx);
+
+  ctx.font = '14px sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.strokeStyle = '#1e1e1e';
+  ctx.lineWidth = 1;
+  // time ticks at round times
+  var step = hours <= 2 ? 600 : hours <= 24 ? 4 * 3600 : hours <= 168 ? 86400 : 5 * 86400;
+  var off = new Date(now * 1000).getTimezoneOffset() * 60;
+  var tick = Math.ceil((t0 - off) / step) * step + off;
+  ctx.fillStyle = '#6b6b6b';
+  ctx.textAlign = 'center';
+  for (; tick < t1; tick += step) {
+    var x = L + (tick - t0) / (t1 - t0) * pw;
+    ctx.beginPath(); ctx.moveTo(x + 0.5, T); ctx.lineTo(x + 0.5, T + ph); ctx.stroke();
+    var d = new Date(tick * 1000);
+    var text = hours <= 24
+      ? ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2)
+      : d.getDate() + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
+    if (x > L + 24 && x < L + pw - 24) ctx.fillText(text, x, T + ph + 16);
+  }
+  ctx.strokeStyle = '#2a2a2a';
+  ctx.beginPath(); ctx.moveTo(L, T + ph + 0.5); ctx.lineTo(L + pw, T + ph + 0.5); ctx.stroke();
+
+  ctx.textAlign = 'left';
+  if (!max) {
+    ctx.fillStyle = '#555';
+    ctx.fillText('no traffic in this time', L + 6, 14);
+    return;
+  }
+  ctx.fillStyle = '#6b6b6b';
+  var per = bucket >= 3600 ? (bucket / 3600) + ' h' : (bucket / 60) + ' min';
+  ctx.fillText('tallest bar: ' + fmt(max) + ' in ' + per, L + 6, 14);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ffa657'; ctx.fillText('sent', L + pw - 6, 14);
+  ctx.fillStyle = '#79c0ff'; ctx.fillText('received', L + pw - 48, 14);
+
+  var bw = Math.max(1, bucket / (t1 - t0) * pw - 1);
   for (i = 0; i < series.length; i++) {
-    if (series[i].tx + series[i].rx > max) max = series[i].tx + series[i].rx;
+    var s = series[i];
+    var bx = L + (s.t - t0) / (t1 - t0) * pw;
+    if (bx + bw < L || bx > L + pw) continue;
+    // a bar that has traffic shows, however small next to the tallest
+    var rh = s.rx ? Math.max(1, s.rx / max * ph) : 0;
+    var th = s.tx ? Math.max(1, s.tx / max * ph) : 0;
+    ctx.fillStyle = '#79c0ff';
+    ctx.fillRect(bx, T + ph - rh, bw, rh);
+    ctx.fillStyle = '#ffa657';
+    ctx.fillRect(bx, T + ph - rh - th, bw, th);
   }
-  var bw = w / series.length;
-  function bars(key, color, base) {
-    ctx.fillStyle = color;
-    for (i = 0; i < series.length; i++) {
-      var bh = (series[i][key] / max) * (h - 20);
-      ctx.fillRect(i * bw + 1, base - bh, Math.max(1, bw - 2), bh);
-    }
-  }
-  bars('rx', 'rgba(121,192,255,0.85)', h - 10);
-  ctx.globalCompositeOperation = 'lighter';
-  bars('tx', 'rgba(255,166,87,0.7)', h - 10);
-  ctx.globalCompositeOperation = 'source-over';
 }
 
+function renderTabs() {
+  $('tabs').innerHTML = RANGES.map(function (r, i) {
+    return '<div class="tab' + (i === state.range ? ' on' : '') + '" data-tab="' + i + '">' + r.tab + '</div>';
+  }).join('');
+}
+
+function render() {
+  var d = state.data;
+  if (!d) return;
+  var now = d.generated, tx = 0, rx = 0, total = 0;
+  for (var id in d.groups) { tx += d.groups[id].tx; rx += d.groups[id].rx; }
+  total = tx + rx;
+  $('ttx').textContent = fmt(tx);
+  $('trx').textContent = fmt(rx);
+  $('thosts').textContent = d.host_count;
+  $('ver').textContent = 'v' + VERSION;
+
+  // where the bytes went
+  var present = GROUPS.filter(function (g) { return d.groups[g.id]; });
+  $('bar').innerHTML = present.map(function (g) {
+    var b = d.groups[g.id].tx + d.groups[g.id].rx;
+    return '<div style="background:' + g.color + ';width:' + (total ? 100 * b / total : 0) + '%"></div>';
+  }).join('');
+  if (state.filter && !d.groups[state.filter]) state.filter = null;
+  state.chips = [null].concat(present.map(function (g) { return g.id; }));
+  $('chips').innerHTML = state.chips.map(function (id, i) {
+    var g = GROUP[id], b = id ? d.groups[id].tx + d.groups[id].rx : total;
+    return '<div class="chip' + (state.filter === id ? ' on' : '') + '" data-chip="' + i + '">' +
+      (g ? '<i style="background:' + g.color + '"></i>' : '') + (g ? g.name : 'Everything') +
+      '<b>' + fmt(b) + '</b></div>';
+  }).join('');
+
+  // hosts
+  state.rows = d.hosts.filter(function (h) { return !state.filter || groupOf(h) === state.filter; });
+  var top = state.rows.length ? state.rows[0].tx + state.rows[0].rx : 1;
+  $('rows').innerHTML = state.rows.length ? state.rows.map(function (h, i) {
+    var g = GROUP[groupOf(h)] || GROUP.other;
+    return '<div class="row' + (h.ip === state.host ? ' sel' : '') + '" data-row="' + i + '">' +
+      '<div class="c-host"><span class="hname">' + esc(h.name || h.ip) + '</span>' +
+      (h.name ? '<span class="hip">' + esc(h.ip) + '</span>' : h.net ? '<span class="hip">' + esc(h.net) + ' network</span>' : '') +
+      '<div class="meter"><div style="background:' + g.color + ';width:' +
+      Math.max(1, Math.round(100 * (h.tx + h.rx) / top)) + '%"></div></div></div>' +
+      '<div class="c-kind"><span class="kind" style="color:' + g.color + '">' + g.name + '</span></div>' +
+      '<div class="c-num">' + fmt(h.tx) + '</div><div class="c-num">' + fmt(h.rx) + '</div>' +
+      '<div class="c-last">' + ago(h.last, now) + '</div></div>';
+  }).join('') : '<div class="empty">Nothing was sent or received in the ' + RANGES[state.range].label + '.</div>';
+
+  renderChart();
+  paintFocus();
+}
+
+function renderChart() {
+  var d = state.data, r = RANGES[state.range];
+  if (!d) return;
+  var hd = state.host && state.hostData && state.hostData.ip === state.host ? state.hostData : null;
+  if (hd) {
+    var g = GROUP[hd.cls === 'wan' ? hd.cat : hd.cls] || GROUP.other;
+    $('charttitle').innerHTML = '<b>' + esc(hd.name || hd.ip) + '</b>' + (hd.name ? ' · ' + esc(hd.ip) : hd.net ? ' · ' + esc(hd.net) + ' network' : '') +
+      ' · <span style="color:' + g.color + '">' + g.name + '</span> · ' + fmt(hd.totals.tx) + ' sent, ' +
+      fmt(hd.totals.rx) + ' received in the ' + r.label;
+    drawChart(hd.series, hd.bucket, hd.hours, hd.generated);
+    return;
+  }
+  var kd = state.filter && state.kindData && state.kindData.kind === state.filter ? state.kindData : null;
+  if (kd) {
+    $('charttitle').innerHTML = '<b style="color:' + GROUP[kd.kind].color + '">' + GROUP[kd.kind].name +
+      '</b> · ' + kd.hosts + (kd.hosts === 1 ? ' host' : ' hosts') + ' · ' + r.label;
+    drawChart(kd.series, kd.bucket, kd.hours, kd.generated);
+  } else {
+    $('charttitle').innerHTML = '<b>All traffic</b> · ' + r.label;
+    drawChart(d.series, d.bucket, d.hours, d.generated);
+  }
+}
+
+/* ---------- focus (the remote's arrows) and the pointer ---------- */
+
+function paintFocus() {
+  var old = document.querySelectorAll('#app .focus'), i;
+  for (i = 0; i < old.length; i++) old[i].classList.remove('focus');
+  var el = null, zone = effectiveZone();
+  if (zone === 0) {
+    el = $('tabs').children[state.tabIdx];
+  } else if (zone === 1) {
+    state.chipIdx = Math.max(0, Math.min(state.chipIdx, state.chips.length - 1));
+    el = $('chips').children[state.chipIdx];
+  } else {
+    var idx = rowIndex();
+    state.rowIp = state.rows[idx].ip;
+    el = $('rows').children[idx];
+    // keep the focused row in view, one row of context above it
+    var box = $('rows');
+    var topEdge = el.offsetTop - el.offsetHeight, bottom = el.offsetTop + 2 * el.offsetHeight;
+    if (topEdge < box.scrollTop) box.scrollTop = Math.max(0, topEdge);
+    else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
+  }
+  if (el) el.classList.add('focus');
+  $('hint').innerHTML = '<kbd>▲▼◀▶</kbd>move<kbd>OK</kbd>' +
+    (zone === 0 ? 'show this time range' : zone === 1 ? 'show only this kind' : "chart this host's traffic") +
+    (state.host || state.filter ? '<kbd>BACK</kbd>' + (state.host ? 'all traffic' : 'everything') : '');
+}
+
+// the list is the place to be, but while it is empty the arrows start from the kinds
+function effectiveZone() { return state.zone === 2 && !state.rows.length ? 1 : state.zone; }
+
+function rowIndex() {
+  for (var i = 0; i < state.rows.length; i++) if (state.rows[i].ip === state.rowIp) return i;
+  return 0;
+}
+
+function setRange(i) {
+  state.range = state.tabIdx = i;
+  state.hostData = state.kindData = null;
+  renderTabs();
+  paintFocus();
+  $('ltx').textContent = 'Sent, ' + RANGES[i].label;
+  $('lrx').textContent = 'Received, ' + RANGES[i].label;
+  $('status').textContent = 'loading…';
+  refresh();
+}
+
+function setFilter(id) {
+  state.filter = id;
+  state.host = state.hostData = null;   // the chart follows the kind now
+  state.kindData = null;
+  $('rows').scrollTop = 0;
+  state.rowIp = null;
+  render();
+  if (id) loadKind();
+}
+
+function setHost(ip) {
+  state.host = ip;
+  state.hostData = null;
+  render();
+  if (ip) loadHost();
+}
+
+function move(key) {
+  var up = key === 38, down = key === 40, left = key === 37, right = key === 39;
+  state.zone = effectiveZone();
+  if (state.zone === 0) {
+    if (left) state.tabIdx = Math.max(0, state.tabIdx - 1);
+    if (right) state.tabIdx = Math.min(RANGES.length - 1, state.tabIdx + 1);
+    if (down) state.zone = 1;
+  } else if (state.zone === 1) {
+    if (left) state.chipIdx = Math.max(0, state.chipIdx - 1);
+    if (right) state.chipIdx = Math.min(state.chips.length - 1, state.chipIdx + 1);
+    if (up) state.zone = 0;
+    if (down && state.rows.length) state.zone = 2;
+  } else {
+    var i = rowIndex();
+    if (up && i === 0) state.zone = 1;
+    else if (up) state.rowIp = state.rows[i - 1].ip;
+    else if (down && i < state.rows.length - 1) state.rowIp = state.rows[i + 1].ip;
+  }
+  paintFocus();
+}
+
+function activate() {
+  var zone = effectiveZone();
+  if (zone === 0) setRange(state.tabIdx);
+  else if (zone === 1) { if (state.chips.length) setFilter(state.chips[state.chipIdx]); }
+  else setHost(state.rowIp === state.host ? null : state.rowIp);
+}
+
+function back() {
+  if (state.host) { setHost(null); return true; }
+  if (state.filter) { setFilter(null); return true; }
+  return false;
+}
+
+document.addEventListener('keydown', function (e) {
+  var k = e.keyCode;
+  if (setupOpen) {
+    if (k === 13) { e.preventDefault(); setupAction(); }
+    return;
+  }
+  if (k >= 37 && k <= 40) { e.preventDefault(); move(k); }
+  else if (k === 13) { e.preventDefault(); activate(); }
+  else if (k === 461 || k === 27 || k === 8) {   // the remote's Back
+    if (back()) { e.preventDefault(); return; }
+    var sys = window.webOSSystem || window.PalmSystem;
+    if (k === 461 && sys && sys.platformBack) { e.preventDefault(); sys.platformBack(); }
+  }
+});
+
+function target(e, attr) {
+  for (var el = e.target; el && el !== document; el = el.parentNode) {
+    if (el.getAttribute && el.getAttribute(attr) !== null) return +el.getAttribute(attr);
+  }
+  return null;
+}
+
+function pointer(e, click) {
+  var t = target(e, 'data-tab'), c = target(e, 'data-chip'), r = target(e, 'data-row');
+  // the pointer moves all the time: nothing to do while it stays on the focused item
+  if (!click && ((t !== null && state.zone === 0 && state.tabIdx === t) ||
+                 (c !== null && state.zone === 1 && state.chipIdx === c) ||
+                 (r !== null && state.zone === 2 && state.rows[r] && state.rows[r].ip === state.rowIp))) return;
+  if (t !== null) { state.zone = 0; state.tabIdx = t; }
+  else if (c !== null) { state.zone = 1; state.chipIdx = c; }
+  else if (r !== null && state.rows[r]) { state.zone = 2; state.rowIp = state.rows[r].ip; }
+  else return;
+  if (click) activate(); else paintFocus();
+}
+$('app').addEventListener('click', function (e) { pointer(e, true); });
+$('app').addEventListener('mousemove', function (e) { pointer(e, false); });
+$('rows').addEventListener('wheel', function (e) { $('rows').scrollTop += e.deltaY > 0 ? 128 : -128; });
+function fit() {
+  var s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+  $('app').style.transform = 'scale(' + s + ')';
+  $('app').style.left = Math.max(0, (window.innerWidth - 1920 * s) / 2) + 'px';
+}
+window.addEventListener('resize', fit);
+fit();
+
+/* ---------- data ---------- */
+
+var failures = 0, daemonChecked = false;
+
 function refresh() {
-  fetch(API + '/api/summary?hours=24').then(function (r) { return r.json(); }).then(function (d) {
-    var tx = 0, rx = 0;
-    d.hosts.forEach(function (h) { tx += h.tx; rx += h.rx; });
-    document.getElementById('ttx').textContent = fmt(tx);
-    document.getElementById('trx').textContent = fmt(rx);
-    document.getElementById('thosts').textContent = d.hosts.length;
-    var max = d.hosts.length ? d.hosts[0].tx + d.hosts[0].rx : 1;
-    document.getElementById('hosts').innerHTML = d.hosts.slice(0, 25).map(function (h) {
-      var cat = h.cat && h.cat !== 'other' ? '<span class="cat ' + esc(h.cat) + '">' + esc(h.cat) + '</span>' : '';
-      var label = h.name
-        ? '<span class="hname">' + esc(h.name) + cat + '</span><span class="hip">' + esc(h.ip) + '</span>'
-        : esc(h.ip) + cat;
-      return '<tr class="host" data-ip="' + esc(h.ip) + '"><td>' + label +
-        '<div class="bar"><div style="width:' + Math.round(100 * (h.tx + h.rx) / max) + '%"></div></div></td>' +
-        '<td><span class="cls ' + esc(h.cls) + '">' + esc(h.cls) + '</span></td>' +
-        '<td class="num">' + fmt(h.tx) + '</td><td class="num">' + fmt(h.rx) + '</td></tr>';
-    }).join('');
-    if (selectedIp === null) drawChart(d.series);
-    var st = document.getElementById('status');
-    st.className = '';
-    st.textContent = 'updated ' + new Date(d.generated * 1000).toLocaleTimeString();
-  }).catch(function (e) {
-    var st = document.getElementById('status');
-    st.className = 'err';
-    st.textContent = 'cannot reach trafficmon API at ' + API + ' (' + e + ')';
+  var asked = state.range;
+  get('/api/summary?hours=' + RANGES[asked].hours, function (err, d) {
+    if (asked !== state.range) return;
+    if (err) {
+      failures++;
+      $('status').className = 'err';
+      $('status').textContent = 'no answer from the daemon (' + err + ')';
+      if (failures >= 2 || !state.data) daemonDown();
+      return;
+    }
+    failures = 0;
+    hideSetup();
+    state.data = d;
+    $('status').className = '';
+    $('status').textContent = 'updated ' + new Date(d.generated * 1000).toLocaleTimeString() +
+      (d.version ? ' · daemon ' + d.version : '');
+    showRate(d.rate);
+    render();
+    if (state.host) loadHost();
+    if (state.filter) loadKind();
+    if (!daemonChecked) {
+      daemonChecked = true;
+      // an older daemon (or one from before it came with the app): start the bundled one
+      if (ON_TV && d.version !== VERSION) installDaemon(true);
+      else if (ON_TV) remember();
+    }
   });
 }
 
-var selectedIp = null;
-
-document.getElementById('hosts').addEventListener('click', function (e) {
-  var tr = e.target;
-  while (tr && !tr.dataset) tr = tr.parentNode;
-  while (tr && !tr.dataset.ip) tr = tr.parentNode;
-  if (!tr || !tr.dataset.ip) return;
-  selectedIp = tr.dataset.ip;
-  loadHost(selectedIp);
-});
-
-document.getElementById('chartreset').addEventListener('click', function () {
-  selectedIp = null;
-  this.style.display = 'none';
-  document.getElementById('charttitle').firstChild.textContent = 'all hosts · last 24h ';
-  refresh();
-});
-
-function loadHost(ip) {
-  fetch(API + '/api/host?ip=' + encodeURIComponent(ip) + '&hours=24')
-    .then(function (r) { return r.json(); })
-    .then(function (d) {
-      document.getElementById('charttitle').firstChild.textContent =
-        (d.name || d.ip) + ' · ' + fmt(d.totals.tx) + ' up / ' + fmt(d.totals.rx) + ' down ';
-      document.getElementById('chartreset').style.display = 'inline';
-      drawChart(d.series);
-    });
+function loadHost() {
+  var ip = state.host, asked = state.range;
+  get('/api/host?ip=' + encodeURIComponent(ip) + '&hours=' + RANGES[asked].hours, function (err, d) {
+    if (err || ip !== state.host || asked !== state.range) return;
+    state.hostData = d;
+    renderChart();
+  });
 }
 
-refresh();
-setInterval(refresh, 10000);
+function loadKind() {
+  var kind = state.filter, asked = state.range;
+  get('/api/kind?kind=' + kind + '&hours=' + RANGES[asked].hours, function (err, d) {
+    if (err || kind !== state.filter || asked !== state.range) return;
+    state.kindData = d;
+    renderChart();
+  });
+}
+
+function showRate(rate) {
+  if (!rate) return;
+  $('rtx').textContent = fmt(rate.tx) + '/s';
+  $('rrx').textContent = fmt(rate.rx) + '/s';
+}
+
+function live() {
+  if (document.hidden || setupOpen) return;
+  get('/api/live', function (err, d) { if (!err) showRate(d.rate); });
+}
+
+/* ---------- the daemon: set up from here, as root, through the Homebrew Channel ---------- */
+
+var setupOpen = false, setupAction = function () {}, installing = false;
+
+function remember() { try { localStorage.setItem('daemon', '1'); } catch (e) {} }
+function remembered() { try { return localStorage.getItem('daemon') === '1'; } catch (e) { return false; } }
+
+function showSetup(title, text, button, action, log) {
+  setupOpen = true;
+  $('setup').style.display = 'flex';
+  $('setuptitle').textContent = title;
+  $('setuptext').textContent = text;
+  $('setupbtn').style.display = button ? 'inline-block' : 'none';
+  $('setupbtn').textContent = button || '';
+  $('setuplog').textContent = log || '';
+  setupAction = action || function () {};
+}
+
+function hideSetup() {
+  if (installing) return;
+  setupOpen = false;
+  $('setup').style.display = 'none';
+}
+
+$('setupbtn').addEventListener('click', function () { setupAction(); });
+
+function daemonDown() {
+  if (installing) return;
+  if (!ON_TV) {
+    showSetup('No answer from the daemon', 'The traffic daemon at ' + (API || location.host) +
+      ' does not answer. Open the Traffic Monitor app on the TV to start it.', 'Try again', refresh);
+    return;
+  }
+  // set up before on this TV: it only has to be started again (after an update, say)
+  if (remembered()) { installDaemon(true); return; }
+  showSetup('Set up Traffic Monitor',
+    'Traffic Monitor counts the bytes your TV sends to and receives from every remote host. ' +
+    'A small background program does the counting, also while this app is closed. It needs root, ' +
+    'starts with the TV, and keeps its data on the TV only (under /var/lib/trafficmon). ' +
+    'Removing the app stops it.',
+    'Start counting', function () { installDaemon(false); });
+}
+
+function installDaemon(quiet) {
+  if (installing) return;
+  var Bridge = window.WebOSServiceBridge || window.PalmServiceBridge;
+  if (!Bridge) {
+    showSetup('Cannot set up here', 'This only works in the app on a webOS TV.', null, null);
+    return;
+  }
+  installing = true;
+  showSetup(quiet ? 'Starting the traffic daemon…' : 'Setting up…', 'This takes a few seconds.', null, null);
+  var dir = decodeURIComponent(location.pathname).replace(/\/[^\/]*$/, '');
+  var answered = false;
+  function fail(why, log) {
+    installing = false;
+    showSetup('The daemon could not be started', why, 'Try again', function () { installDaemon(false); }, log);
+  }
+  var bridge = new Bridge();
+  bridge.onservicecallback = function (msg) {
+    if (answered) return;
+    answered = true;
+    var r = {};
+    try { r = JSON.parse(msg); } catch (e) {}
+    var out = (r.stdoutString || '').replace(/\s+$/, '');
+    if (r.returnValue && /(^|\n)ok$/.test(out)) { remember(); waitForDaemon(20); return; }
+    fail(r.returnValue || r.stdoutString
+      ? 'The setup script reported a problem.'
+      : 'The Homebrew Channel did not run the setup script. The TV has to be rooted, with the Homebrew Channel installed and its root status "ok".',
+      [out, r.stderrString, r.errorText].filter(Boolean).join('\n'));
+  };
+  bridge.call('luna://org.webosbrew.hbchannel.service/exec',
+    JSON.stringify({ command: "sh '" + dir.replace(/'/g, "'\\''") + "/daemon/install.sh' 2>&1" }));
+  setTimeout(function () {
+    if (!answered) { answered = true; fail('The Homebrew Channel did not answer.', ''); }
+  }, 30000);
+}
+
+function waitForDaemon(tries) {
+  get('/api/status', function (err, d) {
+    if (!err && d.version === VERSION) {
+      installing = false;
+      hideSetup();
+      refresh();
+    } else if (tries > 0) {
+      setTimeout(function () { waitForDaemon(tries - 1); }, 1000);
+    } else {
+      installing = false;
+      showSetup('The daemon did not start', 'It was set up but does not answer. Its log is /var/lib/trafficmon/trafficmon.log.',
+        'Try again', function () { installDaemon(false); });
+    }
+  });
+}
+
+/* ---------- start ---------- */
+
+// a link can open a view: ?range=0..3 &kind=ads|lg|media|... &host=<address>
+state.filter = GROUP[param('kind')] ? param('kind') : null;
+state.host = param('host');
+renderTabs();
+setRange(RANGES[param('range')] ? +param('range') : 1);
+setInterval(function () { if (!document.hidden && !installing) refresh(); }, 30000);
+setInterval(live, 5000);
+document.addEventListener('visibilitychange', function () { if (!document.hidden && !installing) refresh(); });
 </script>
 </body>
 </html>
