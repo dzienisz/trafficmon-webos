@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Generate app/icon.png: simple bar-chart glyph on dark background."""
+import os
 import struct
 import zlib
+
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'app', 'icon.png')
 
 W = H = 160
 px = [[(0, 0, 0, 0)] * W for _ in range(H)]
@@ -32,6 +35,6 @@ png = (b'\x89PNG\r\n\x1a\n'
        + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 6, 0, 0, 0))
        + chunk(b'IDAT', zlib.compress(raw, 9))
        + chunk(b'IEND', b''))
-with open('app/icon.png', 'wb') as f:
+with open(OUT, 'wb') as f:
     f.write(png)
 print('wrote app/icon.png')

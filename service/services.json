@@ -1,0 +1,9 @@
+{
+  "id": "io.github.dzienisz.trafficmon.service",
+  "description": "Traffic Monitor: answers the app's questions about the traffic the daemon counted",
+  "services": [
+    {
+      "name": "io.github.dzienisz.trafficmon.service"
+    }
+  ]
+}

@@ -125,16 +125,17 @@
 </div></div>
 
 <script>
-var VERSION = '0.4.0';
+var VERSION = '0.5.0';
 
-// Served by the daemon itself (a browser on the LAN): same origin. On the TV the page is a file.
+// On the TV the page is a file and asks the app's Luna service. Served over HTTP (the demo, or
+// the daemon when the owner switched its port on) it asks the server it came from.
 var ON_TV = location.protocol === 'file:';
-var API = ON_TV ? 'http://127.0.0.1:8899' : '';
+var SERVICE_ID = 'io.github.dzienisz.trafficmon.service';
+var HOMEBREW = '/media/developer/apps/usr/palm/services/org.webosbrew.hbchannel.service';
 function param(name) {
   var m = new RegExp('[?&]' + name + '=([^&]+)').exec(location.search);
   return m ? decodeURIComponent(m[1]) : null;
 }
-if (param('api')) API = param('api');
 
 var RANGES = [
   { hours: 1, tab: '1 hour', label: 'last hour' },
@@ -192,17 +193,57 @@ function ago(ts, now) {
 
 function groupOf(h) { return h.cls === 'wan' ? (h.cat || 'other') : h.cls; }
 
-function get(path, done) {
+// One Luna call; done(answer). With keep the answers keep coming (a subscription) until cancel().
+var bridges = [];   // a bridge must not be garbage collected before it has answered
+function luna(uri, params, done, keep) {
+  var Bridge = window.WebOSServiceBridge || window.PalmServiceBridge;
+  if (!Bridge) {
+    setTimeout(function () { done({ returnValue: false, errorText: 'this is not a webOS TV' }); }, 0);
+    return null;
+  }
+  var bridge = new Bridge(), over = false;
+  function drop() {
+    var i = bridges.indexOf(bridge);
+    if (i >= 0) bridges.splice(i, 1);
+  }
+  var timer = keep ? null : setTimeout(function () {
+    answer({ returnValue: false, errorText: 'no answer in time' });
+  }, 45000);
+  function answer(r) {
+    if (over) return;
+    if (!keep) { over = true; clearTimeout(timer); drop(); }
+    done(r);
+  }
+  bridge.onservicecallback = function (msg) {
+    var r;
+    try { r = JSON.parse(msg); } catch (e) { r = { returnValue: false, errorText: 'unreadable answer' }; }
+    answer(r);
+  };
+  bridges.push(bridge);
+  bridge.call(uri, JSON.stringify(params || {}));
+  return { cancel: function () { over = true; drop(); try { bridge.cancel(); } catch (e) {} } };
+}
+
+// Ask for data: done(error text or null, the answer)
+function request(method, params, done) {
+  if (ON_TV) {
+    luna('luna://' + SERVICE_ID + '/' + method, params, function (r) {
+      done(r.returnValue ? null : r.errorText || 'no answer', r);
+    });
+    return;
+  }
+  var query = [];
+  for (var k in params) query.push(k + '=' + encodeURIComponent(params[k]));
   var x = new XMLHttpRequest();
-  x.open('GET', API + path, true);
-  x.timeout = 20000;
+  x.open('GET', '/api/' + method + (query.length ? '?' + query.join('&') : ''), true);
+  x.timeout = 45000;
   x.onload = function () {
     var d = null;
     try { d = JSON.parse(x.responseText); } catch (e) {}
     done(x.status === 200 && d ? null : 'HTTP ' + x.status, d);
   };
   x.onerror = function () { done('no answer'); };
-  x.ontimeout = function () { done('timeout'); };
+  x.ontimeout = function () { done('no answer in time'); };
   x.send();
 }
 
@@ -489,41 +530,36 @@ fit();
 
 /* ---------- data ---------- */
 
-var failures = 0, daemonChecked = false;
+var ready = !ON_TV;   // on the TV: once the service and the daemon are known to be in order
+var failures = 0;
 
 function refresh() {
+  if (!ready || installing) return;
   var asked = state.range;
-  get('/api/summary?hours=' + RANGES[asked].hours, function (err, d) {
+  request('summary', { hours: RANGES[asked].hours }, function (err, d) {
     if (asked !== state.range) return;
     if (err) {
       failures++;
       $('status').className = 'err';
-      $('status').textContent = 'no answer from the daemon (' + err + ')';
-      if (failures >= 2 || !state.data) daemonDown();
+      $('status').textContent = err;
+      if (failures >= 2 || !state.data) trouble(err);
       return;
     }
     failures = 0;
     hideSetup();
     state.data = d;
     $('status').className = '';
-    $('status').textContent = 'updated ' + new Date(d.generated * 1000).toLocaleTimeString() +
-      (d.version ? ' · daemon ' + d.version : '');
+    $('status').textContent = 'updated ' + new Date(d.generated * 1000).toLocaleTimeString();
     showRate(d.rate);
     render();
     if (state.host) loadHost();
     if (state.filter) loadKind();
-    if (!daemonChecked) {
-      daemonChecked = true;
-      // an older daemon (or one from before it came with the app): start the bundled one
-      if (ON_TV && d.version !== VERSION) installDaemon(true);
-      else if (ON_TV) remember();
-    }
   });
 }
 
 function loadHost() {
   var ip = state.host, asked = state.range;
-  get('/api/host?ip=' + encodeURIComponent(ip) + '&hours=' + RANGES[asked].hours, function (err, d) {
+  request('host', { ip: ip, hours: RANGES[asked].hours }, function (err, d) {
     if (err || ip !== state.host || asked !== state.range) return;
     state.hostData = d;
     renderChart();
@@ -532,7 +568,7 @@ function loadHost() {
 
 function loadKind() {
   var kind = state.filter, asked = state.range;
-  get('/api/kind?kind=' + kind + '&hours=' + RANGES[asked].hours, function (err, d) {
+  request('kind', { kind: kind, hours: RANGES[asked].hours }, function (err, d) {
     if (err || kind !== state.filter || asked !== state.range) return;
     state.kindData = d;
     renderChart();
@@ -545,12 +581,26 @@ function showRate(rate) {
   $('rrx').textContent = fmt(rate.rx) + '/s';
 }
 
+// The rate right now. On the TV it is a subscription: the service pushes it every 5 s, and the
+// open subscription keeps the service running while the app is on screen.
+var liveCall = null;
+
 function live() {
-  if (document.hidden || setupOpen) return;
-  get('/api/live', function (err, d) { if (!err) showRate(d.rate); });
+  if (!ready || installing || setupOpen) return;
+  if (!ON_TV) {
+    if (!document.hidden) request('live', {}, function (err, d) { if (!err) showRate(d.rate); });
+    return;
+  }
+  if (document.hidden) {
+    if (liveCall) { liveCall.cancel(); liveCall = null; }
+  } else if (!liveCall) {
+    liveCall = luna('luna://' + SERVICE_ID + '/live', { subscribe: true }, function (r) {
+      if (r.returnValue) showRate(r.rate);
+    }, true);
+  }
 }
 
-/* ---------- the daemon: set up from here, as root, through the Homebrew Channel ---------- */
+/* ---------- setting up: the service gets root from the Homebrew Channel, then starts the daemon ---------- */
 
 var setupOpen = false, setupAction = function () {}, installing = false;
 
@@ -576,70 +626,100 @@ function hideSetup() {
 
 $('setupbtn').addEventListener('click', function () { setupAction(); });
 
-function daemonDown() {
-  if (installing) return;
-  if (!ON_TV) {
-    showSetup('No answer from the daemon', 'The traffic daemon at ' + (API || location.host) +
-      ' does not answer. Open the Traffic Monitor app on the TV to start it.', 'Try again', refresh);
-    return;
-  }
-  // set up before on this TV: it only has to be started again (after an update, say)
-  if (remembered()) { installDaemon(true); return; }
-  showSetup('Set up Traffic Monitor',
-    'Traffic Monitor counts the bytes your TV sends to and receives from every remote host. ' +
-    'A small background program does the counting, also while this app is closed. It needs root, ' +
-    'starts with the TV, and keeps its data on the TV only (under /var/lib/trafficmon). ' +
-    'Removing the app stops it.',
-    'Start counting', function () { installDaemon(false); });
+function inOrder(s) {
+  return s.root && s.hook && s.daemon && s.daemon.version === VERSION;
 }
 
-function installDaemon(quiet) {
+// no data: find out why
+function trouble(err) {
   if (installing) return;
-  var Bridge = window.WebOSServiceBridge || window.PalmServiceBridge;
-  if (!Bridge) {
-    showSetup('Cannot set up here', 'This only works in the app on a webOS TV.', null, null);
-    return;
-  }
-  installing = true;
-  showSetup(quiet ? 'Starting the traffic daemon…' : 'Setting up…', 'This takes a few seconds.', null, null);
-  var dir = decodeURIComponent(location.pathname).replace(/\/[^\/]*$/, '');
-  var answered = false;
-  function fail(why, log) {
-    installing = false;
-    showSetup('The daemon could not be started', why, 'Try again', function () { installDaemon(false); }, log);
-  }
-  var bridge = new Bridge();
-  bridge.onservicecallback = function (msg) {
-    if (answered) return;
-    answered = true;
-    var r = {};
-    try { r = JSON.parse(msg); } catch (e) {}
-    var out = (r.stdoutString || '').replace(/\s+$/, '');
-    if (r.returnValue && /(^|\n)ok$/.test(out)) { remember(); waitForDaemon(20); return; }
-    fail(r.returnValue || r.stdoutString
-      ? 'The setup script reported a problem.'
-      : 'The Homebrew Channel did not run the setup script. The TV has to be rooted, with the Homebrew Channel installed and its root status "ok".',
-      [out, r.stderrString, r.errorText].filter(Boolean).join('\n'));
-  };
-  bridge.call('luna://org.webosbrew.hbchannel.service/exec',
-    JSON.stringify({ command: "sh '" + dir.replace(/'/g, "'\\''") + "/daemon/install.sh' 2>&1" }));
-  setTimeout(function () {
-    if (!answered) { answered = true; fail('The Homebrew Channel did not answer.', ''); }
-  }, 30000);
+  if (ON_TV) { check(); return; }
+  showSetup('No answer', 'The server this page came from does not answer (' + err + ').', 'Try again', refresh);
 }
 
-function waitForDaemon(tries) {
-  get('/api/status', function (err, d) {
-    if (!err && d.version === VERSION) {
-      installing = false;
+// Is everything in order? If not: set up, at once when this TV was set up before (an update
+// of the app, say), else after asking.
+function check() {
+  if (installing) return;
+  request('status', {}, function (err, s) {
+    if (err) {
+      showSetup('The app\'s service does not answer',
+        'Traffic Monitor gets its data from its own service, which did not answer. Installing the app again may help.',
+        'Try again', check, err);
+      return;
+    }
+    if (inOrder(s)) {
+      remember();
+      ready = true;
       hideSetup();
       refresh();
-    } else if (tries > 0) {
-      setTimeout(function () { waitForDaemon(tries - 1); }, 1000);
-    } else {
+      live();
+      return;
+    }
+    if (remembered()) { install(true); return; }
+    showSetup('Set up Traffic Monitor',
+      'Traffic Monitor counts the bytes your TV sends to and receives from every remote host. ' +
+      'A small background program does the counting, also while this app is closed. It needs root, ' +
+      'starts with the TV, and keeps its data on the TV only (under /var/lib/trafficmon). ' +
+      'Removing the app stops it.',
+      'Start counting', function () { install(false); });
+  });
+}
+
+function install(quiet) {
+  if (installing) return;
+  installing = true;
+  ready = false;
+  if (liveCall) { liveCall.cancel(); liveCall = null; }
+  showSetup(quiet ? 'Starting the traffic daemon…' : 'Setting up…', 'This can take half a minute.', null, null);
+  function fail(why, log) {
+    installing = false;
+    showSetup('Traffic Monitor could not be set up', why, 'Try again', function () { install(false); }, log);
+  }
+  function setup() {
+    request('setup', {}, function (err) {
+      if (err) { fail('The service could not start the daemon.', err); return; }
+      waitForDaemon(25, fail);
+    });
+  }
+  request('status', {}, function (err, s) {
+    if (err) { fail('The app\'s service does not answer.', err); return; }
+    if (s.root) { setup(); return; }
+    // The service of an installed app runs without rights. The Homebrew Channel's script makes it
+    // run as root from its next start on, so it is told to end; the next call starts it again.
+    luna('luna://org.webosbrew.hbchannel.service/exec',
+      { command: HOMEBREW + '/elevate-service ' + SERVICE_ID + ' 2>&1' }, function (r) {
+        if (!r.returnValue) {
+          fail('The Homebrew Channel did not give the service root. The TV has to be rooted, with the ' +
+            'Homebrew Channel installed and its root status "ok".', r.errorText || r.stdoutString || r.stderrString);
+          return;
+        }
+        request('exit', {}, function () {
+          setTimeout(function () {
+            request('status', {}, function (err2, s2) {
+              if (err2 || !s2.root) {
+                fail('The service still runs without root after the Homebrew Channel elevated it.',
+                  err2 || r.stdoutString);
+                return;
+              }
+              setup();
+            });
+          }, 2500);
+        });
+      });
+  });
+}
+
+function waitForDaemon(tries, fail) {
+  request('status', {}, function (err, s) {
+    if (!err && inOrder(s)) {
       installing = false;
-      showSetup('The daemon did not start', 'It was set up but does not answer. Its log is /var/lib/trafficmon/trafficmon.log.',
-        'Try again', function () { installDaemon(false); });
+      check();
+    } else if (tries > 0) {
+      setTimeout(function () { waitForDaemon(tries - 1, fail); }, 1000);
+    } else {
+      fail('The daemon was started but does not answer. Its log is /var/lib/trafficmon/trafficmon.log.',
+        err || JSON.stringify(s));
     }
   });
 }
@@ -651,9 +731,13 @@ state.filter = GROUP[param('kind')] ? param('kind') : null;
 state.host = param('host');
 renderTabs();
 setRange(RANGES[param('range')] ? +param('range') : 1);
-setInterval(function () { if (!document.hidden && !installing) refresh(); }, 30000);
-setInterval(live, 5000);
-document.addEventListener('visibilitychange', function () { if (!document.hidden && !installing) refresh(); });
+if (ON_TV) check();
+setInterval(function () { if (!document.hidden) refresh(); }, 30000);
+if (ON_TV) live(); else setInterval(live, 5000);
+document.addEventListener('visibilitychange', function () {
+  if (!document.hidden) refresh();
+  if (ON_TV) live();
+});
 </script>
 </body>
 </html>

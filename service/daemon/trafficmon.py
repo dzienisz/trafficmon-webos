@@ -4,13 +4,16 @@
 # Counts IPv4/IPv6 bytes in/out per remote IP on one interface, classifies each
 # remote as lan/multicast/wan, names it from DNS answers and TLS SNI seen on the
 # wire, and appends per-minute JSON lines to a daily log. A tiny built-in HTTP
-# server exposes the data as JSON and serves the app's page.
+# server answers questions about the data as JSON: on a Unix socket that only
+# root can open (the app's Luna service asks there), and, only when asked for
+# with --http, on a TCP port for browsers on the home network.
 #
 # Runs on the TV's stock Python 2.7 (no argparse/logging/unittest there); it is
 # also valid Python 3 so the tests can run on a development machine.
 #
 # Usage: trafficmon.py [-i auto] [-d /var/lib/trafficmon] [-f 60]
-#                      [--http 8899] [--keep-days 90]
+#                      [--socket /var/run/trafficmon.sock] [--http 8899]
+#                      [--keep-days 90]
 #        trafficmon.py --report [-d /var/lib/trafficmon] [--hours 24]
 import binascii
 import collections
@@ -23,16 +26,18 @@ import sys
 import threading
 import time
 
-VERSION = '0.4.0'
+VERSION = '0.5.0'
 ETH_P_ALL = 0x0003
 MAX_NAMES = 4000
 MAX_HOSTS = 250  # rows in one summary; the totals cover every host
+# the boot link the app's service makes; it points into the app's folder
+HOOK = '/var/lib/webosbrew/init.d/95-trafficmon'
 RUNNING = True
 STARTED = time.time()
 LIVE = {'since': 0, 'hosts': []}
 RATE = {'tx': 0, 'rx': 0}       # bytes per second over the last few seconds
 NAMES = collections.OrderedDict()  # ip -> hostname, oldest first
-INFO = {'iface': None}
+INFO = {'iface': None, 'socket': None}  # socket: (path, inode) of the Unix socket
 SOCKETS = []  # see keep()
 
 
@@ -738,9 +743,17 @@ def api_response(path, datadir):
 
 
 def page_path():
-    """The app's page, which sits next to the daemon folder in the installed app."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(os.path.dirname(here), 'index.html')
+    """The app's page: in the installed app, or in the source tree."""
+    service = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    app_id = os.path.basename(service)
+    if app_id.endswith('.service'):
+        app_id = app_id[:-len('.service')]
+    for path in (
+            os.path.join(os.path.dirname(os.path.dirname(service)), 'applications', app_id, 'index.html'),
+            os.path.join(os.path.dirname(service), 'app', 'index.html')):
+        if os.path.isfile(path):
+            return path
+    return None
 
 
 def http_response(req, datadir):
@@ -749,7 +762,7 @@ def http_response(req, datadir):
     ctype = 'application/json'
     if path is not None and path.split('?', 1)[0] in ('/', '/index.html'):
         try:
-            with open(page_path(), 'rb') as f:
+            with open(page_path() or '', 'rb') as f:
                 body = f.read()
             code, ctype = 200, 'text/html; charset=utf-8'
         except (IOError, OSError):
@@ -761,27 +774,41 @@ def http_response(req, datadir):
         body = json.dumps(obj).encode()
     reason = {200: 'OK', 400: 'Bad Request', 404: 'Not Found'}.get(code, 'ERR')
     head = ('HTTP/1.0 %d %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n'
-            'Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n\r\n'
+            'Cache-Control: no-store\r\n\r\n'
             % (code, reason, ctype, len(body)))
     return head.encode() + body
 
 
-def serve_http(port, datadir):
+def serve_http(where, datadir):
     """Minimal HTTP/1.0 server (the stdlib httpd modules are absent on webOS).
 
-    Runs on a daemon thread; each request is answered on its own thread so a
-    slow client cannot block the accept loop.
+    `where` is a TCP port (every interface) or the path of a Unix socket, which
+    only the owner can open. Runs on a daemon thread; each request is answered
+    on its own thread so a slow client cannot block the accept loop.
     """
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    for attempt in range(10):
+    if isinstance(where, int):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        for attempt in range(10):
+            try:
+                srv.bind(('', where))
+                break
+            except socket.error:  # the daemon this one replaces is still going down
+                if attempt == 9:
+                    raise
+                time.sleep(1)
+    else:
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            srv.bind(('', port))
-            break
-        except socket.error:  # the daemon this one replaces is still going down
-            if attempt == 9:
-                raise
-            time.sleep(1)
+            os.remove(where)  # left by a daemon that was killed
+        except OSError:
+            pass
+        mask = os.umask(0o177)  # the socket is made as rw for the owner only
+        try:
+            srv.bind(where)
+        finally:
+            os.umask(mask)
+        INFO['socket'] = (where, os.stat(where).st_ino)
     srv.listen(8)
     keep(srv)
 
@@ -863,6 +890,33 @@ def observe(frame, local, acct, classes=None, lan6=()):
     return (n, 0, learned) if tx else (0, n, learned)
 
 
+def remove_socket():
+    """Remove the Unix socket, unless a newer daemon has put its own there."""
+    if INFO['socket']:
+        where, inode = INFO['socket']
+        INFO['socket'] = None
+        try:
+            if os.stat(where).st_ino == inode:
+                os.remove(where)
+        except OSError:
+            pass
+
+
+def clean_up_after_removal():
+    """The app was removed: take away what its files left behind on the TV.
+
+    webOS runs nothing of a package when it is removed, so the daemon, which
+    outlives its files, does it: the boot link that now points nowhere and the
+    socket. The collected data stays.
+    """
+    try:
+        if os.path.islink(HOOK) and not os.path.exists(HOOK):
+            os.remove(HOOK)
+    except OSError:
+        pass
+    remove_socket()
+
+
 def option(args, flag, default, cast=str):
     return cast(args[args.index(flag) + 1]) if flag in args else default
 
@@ -876,6 +930,9 @@ def main():
     if '--report' in args:
         report(datadir, option(args, '--hours', 24, float))
         return
+    # Started by the Luna service, the daemon inherits that process's open files
+    # (its bus connection among them); they are not the daemon's to hold.
+    os.closerange(3, 256)
     try:
         # up to 10, not by 10: the daemon keeps its priority when it starts itself again
         os.nice(max(0, 10 - os.nice(0)))
@@ -890,6 +947,9 @@ def main():
     keep_days = option(args, '--keep-days', 90, int)
     if not os.path.isdir(datadir):
         os.makedirs(datadir)
+    sockpath = option(args, '--socket', None)
+    if sockpath:
+        serve_http(sockpath, datadir)
     if '--http' in args:
         serve_http(option(args, '--http', 8899, int), datadir)
     load_names(datadir)
@@ -903,6 +963,7 @@ def main():
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
     acct = {}
     names_dirty = False
@@ -962,7 +1023,8 @@ def main():
                 restart = True
                 break
             # An update of the app replaces this file: start again as the new
-            # version. The app was removed: stop, nothing else ever would.
+            # version. The file stays away (an update puts it back within a
+            # minute): the app was removed, so clean up and stop.
             try:
                 if os.path.getmtime(script) != script_mtime:
                     restart = True
@@ -970,7 +1032,8 @@ def main():
                 script_gone = 0
             except OSError:
                 script_gone += 1
-                if script_gone >= 10:
+                if script_gone >= 3:
+                    clean_up_after_removal()
                     break
     try:
         if acct:
@@ -979,6 +1042,8 @@ def main():
             save_names(datadir)
     except Exception:
         pass
+    if not restart:
+        remove_socket()
     if restart:
         for sock in SOCKETS:
             try:

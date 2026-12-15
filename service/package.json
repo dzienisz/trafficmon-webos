@@ -1,0 +1,6 @@
+{
+  "name": "io.github.dzienisz.trafficmon.service",
+  "description": "Traffic Monitor: answers the app's questions about the traffic the daemon counted",
+  "main": "service.js",
+  "license": "MIT"
+}

@@ -9,7 +9,8 @@ import tempfile
 import time
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'app', 'daemon'))
+sys.dont_write_bytecode = True  # no __pycache__ in the folder that gets packaged
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'service', 'daemon'))
 import trafficmon as tm  # noqa: E402
 
 TV4 = '192.168.0.161'
@@ -239,6 +240,48 @@ class Store(unittest.TestCase):
         page = tm.http_response('GET / HTTP/1.1\r\n\r\n', self.dir)
         self.assertIn(b'text/html', page)
         self.assertIn(b'text/html', tm.http_response('GET /?range=2&kind=ads HTTP/1.1\r\n\r\n', self.dir))
+
+    def test_unix_socket_is_owner_only_and_answers(self):
+        path = os.path.join(self.dir, 's.sock')
+        open(path, 'w').close()  # a stale one is replaced
+        tm.serve_http(path, self.dir)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        c.connect(path)
+        c.sendall(b'GET /api/status HTTP/1.0\r\n\r\n')
+        data = b''
+        while True:
+            chunk = c.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        c.close()
+        self.assertTrue(data.startswith(b'HTTP/1.0 200'))
+        self.assertNotIn(b'Access-Control', data)
+        self.assertEqual(json.loads(data.split(b'\r\n\r\n', 1)[1].decode())['version'], tm.VERSION)
+
+    def test_clean_up_after_removal(self):
+        hook = os.path.join(self.dir, '95-trafficmon')
+        sock = os.path.join(self.dir, 's.sock')
+        old, tm.HOOK = tm.HOOK, hook
+        try:
+            open(sock, 'w').close()
+            target = os.path.join(self.dir, 'boot.sh')
+            open(target, 'w').close()
+            os.symlink(target, hook)
+            tm.clean_up_after_removal()
+            self.assertTrue(os.path.islink(hook))        # it still points at a file: not ours to remove
+            os.remove(target)
+            tm.INFO['socket'] = (sock, os.stat(sock).st_ino + 1)
+            tm.clean_up_after_removal()
+            self.assertFalse(os.path.lexists(hook))
+            self.assertTrue(os.path.exists(sock))        # another daemon's socket stays
+            tm.INFO['socket'] = (sock, os.stat(sock).st_ino)
+            tm.clean_up_after_removal()
+            self.assertFalse(os.path.exists(sock))
+            tm.clean_up_after_removal()                  # nothing there: no error
+        finally:
+            tm.HOOK = old
 
     def test_prune(self):
         self.write(self.now - 100 * 86400, [('8.8.8.8', 1, 1)])

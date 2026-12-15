@@ -14,7 +14,8 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'app', 'daemon'))
+sys.dont_write_bytecode = True  # no __pycache__ in the folder that gets packaged
+sys.path.insert(0, os.path.join(HERE, '..', 'service', 'daemon'))
 import trafficmon as tm  # noqa: E402
 
 # name, address, bytes sent and received per active minute, share of minutes it is active
